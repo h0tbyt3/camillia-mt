@@ -2666,13 +2666,33 @@ static void handleSerialCommandLine(char *line) {
     if (!line[0]) return;
 
     if (strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
-        s_cliOut->println("[cli] commands: help | nvs | batt | chatdump | keys | gps | env | env scan | env scan all | telemetry now | announce now | nodes stats | nodes seed [count] | chat seed [count] | cfg caps | cfg abort | cfg get preset | cfg set preset <name> | cfg set slot <n> | cfg channels clear | cfg set channel <i> k=v.. | cfg logo begin|data|end|clear | cfg set longname|shortname|region|role|ssid|wifipass <v> | cfg commit");
+        s_cliOut->println("[cli] commands: help | wdg [on|off|forget] | nvs | batt | chatdump | keys | gps | env | env scan | env scan all | telemetry now | announce now | nodes stats | nodes seed [count] | chat seed [count] | cfg caps | cfg abort | cfg get preset | cfg set preset <name> | cfg set slot <n> | cfg channels clear | cfg set channel <i> k=v.. | cfg logo begin|data|end|clear | cfg set longname|shortname|region|role|ssid|wifipass <v> | cfg commit");
         return;
     }
 
     // On-demand because the boot-time copy is emitted before USB CDC finishes
     // enumerating — on these boards the first second of serial output never
     // reaches the host, and this is exactly the report you need after a reboot.
+#if HAS_WDG_LINK
+    if (strncmp(line, "wdg", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) {
+        const char *arg = line[3] ? line + 4 : "";
+        if (!strcmp(arg, "on")) {
+            wdgLinkSaveEnabled(true);
+            s_cliOut->println(wdgLinkBegin() ? "[wdg] on" : "[wdg] failed to start");
+        } else if (!strcmp(arg, "off")) {
+            wdgLinkSaveEnabled(false);
+            wdgLinkEnd();
+            s_cliOut->println("[wdg] off");
+        } else if (!strcmp(arg, "forget")) {
+            wdgLinkForgetBonds();
+            s_cliOut->println("[wdg] bonds deleted");
+        }
+        char st[128];
+        wdgLinkStatusText(st, sizeof(st));
+        s_cliOut->println(st);
+        return;
+    }
+#endif
     if (strcmp(line, "nvs") == 0) {
         logNvsHealth();
         return;

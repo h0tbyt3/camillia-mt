@@ -33,6 +33,7 @@
 #include "relay_policy.h"
 #include "sig_policy.h"
 #include "utf8_utils.h"
+#include "wdg_link.h"
 #include "xeddsa_sig.h"
 
 static constexpr int kRxDedupSize = 32;
@@ -1353,6 +1354,16 @@ static bool processMeshPacket(const MeshPacket &rxPkt) {
                     appendLiveRxSummary(pkt, chanIdx, "T");
                     return false;
                 }
+
+#if HAS_WDG_LINK
+                {
+                    const int hopStart = (pkt.hdr.flags >> 5) & 7;
+                    const int hopLimit = pkt.hdr.flags & 7;
+                    wdgLinkNoteText(chanIdx, pkt.hdr.from, isDirectToMe, textBuf,
+                                    pkt.rssi, pkt.snr,
+                                    hopStart >= hopLimit ? hopStart - hopLimit : -1);
+                }
+#endif
 
                 // Filing it, showing it and the alert are the front ends'.
                 {

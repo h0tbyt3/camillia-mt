@@ -1297,6 +1297,60 @@ static void serviceWebChatSend() {
     }
 }
 
+#if HAS_WDG_LINK
+// ── WDG Link hooks (Watch Dogs Go companion over BLE, see wdg_link.h) ───────
+// Same send paths as the web chat, so a message typed in the game shows up in
+// the chat view exactly as if it had been typed on the keyboard.
+static uint32_t wdgHookMyNodeId() {
+    if (s_myNodeId == 0) deriveNodeId();
+    return s_myNodeId;
+}
+static const char *wdgHookLongName()  { return s_cfg.nodeLong; }
+static const char *wdgHookShortName() { return s_cfg.nodeShort; }
+static bool wdgHookSendChannel(int ch, const char *text) {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    // The game has no notion of channels (WDGWatch sends to "public"), so an
+    // unspecified channel means the primary one, never whatever is on screen.
+    if (ch < 0 || ch >= MESH_CHANNELS) ch = 0;
+    const bool ok = Channels.sendText(s_myNodeId, text, s_cfg.okToMqtt, ch, 0, 0);
+    refreshChatView(true);
+    return ok;
+}
+static bool wdgHookSendDirect(uint32_t to, const char *text) {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    const bool ok = DMs.sendDm(s_myNodeId, to, text, 0, 0);
+    refreshDmModal(true);
+    return ok;
+}
+static bool wdgHookSendNodeInfo() {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    return Channels.sendNodeInfo(s_myNodeId, s_cfg.nodeLong, s_cfg.nodeShort,
+                                 0xFFFFFFFF, /*wantResponse=*/false, s_cfg.okToMqtt);
+}
+static void wdgHookWakeScreen() {
+    if (s_screenAsleep) wakeScreen();
+    s_lastActivityMs = millis();
+}
+static void wdgHookReboot() {
+    flushPersistentState();
+    ESP.restart();
+}
+static void wdgLinkInstallAndStart() {
+    WdgLinkHooks h = {};
+    h.myNodeId        = wdgHookMyNodeId;
+    h.longName        = wdgHookLongName;
+    h.shortName       = wdgHookShortName;
+    h.sendChannelText = wdgHookSendChannel;
+    h.sendDirectText  = wdgHookSendDirect;
+    h.sendNodeInfo    = wdgHookSendNodeInfo;
+    h.reboot          = wdgHookReboot;
+    h.wakeScreen      = wdgHookWakeScreen;
+    wdgLinkSetHooks(h);
+    if (wdgLinkLoadEnabled()) (void)wdgLinkBegin();
+    else Serial.println("[wdg] disabled (serial: wdg on)");
+}
+#endif
+
 // The web config cannot reach the chat server client (core/mesh_rx.cpp); it
 // queues its requests, and the loop passes them on here after
 // chatServerService().

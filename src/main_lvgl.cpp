@@ -23,6 +23,7 @@
 #include "core/identity.h"
 #include "core/mesh_rx.h"
 #include "core/temp_tune.h"
+#include "wdg_link.h"   // WDG Link (Watch Dogs Go); stubs unless HAS_WDG_LINK
 #include "config_io.h"
 #include "admin_client.h"
 #include "admin_peers.h"
@@ -839,6 +840,10 @@ void setup() {
 #endif
     bleKeyboardBegin(s_cfg.bleKbdEnabled, s_cfg.bleKbdAddr, s_cfg.bleKbdAddrType,
                      s_cfg.bleKbdName);
+#endif
+#if HAS_WDG_LINK
+    // Watch Dogs Go companion link (BLE NUS, WDGWatch-compatible protocol).
+    wdgLinkInstallAndStart();
 #endif
 #if defined(DEVICE_CARDPUTER_LORA_HAT)
     // Cardputer (no PSRAM): auto-start web config only now that the node DB,
@@ -1683,6 +1688,17 @@ void loop() {
         refreshCfgBleKbdModal();
     }
     LOOP_PHASE("ble:repair", serviceBleKbdRepairPrompt());
+#endif
+#if HAS_WDG_LINK
+    LOOP_PHASE("wdg", wdgLinkService(now));
+    {
+        // Same rule as the BLE keyboard: hand web config its low-latency radio
+        // back once the BT stack that forced modem sleep on has gone away.
+        static bool sWdgHeldModemSleep = false;
+        const bool holds = wdgLinkHoldsWifiModemSleep();
+        if (sWdgHeldModemSleep && !holds && webCfgRunning()) WiFi.setSleep(false);
+        sWdgHeldModemSleep = holds;
+    }
 #endif
     LOOP_PHASE("keys", pumpKeyboardInput());
 

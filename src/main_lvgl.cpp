@@ -56,6 +56,7 @@ LV_FONT_DECLARE(lv_font_montserrat_bold_12);
 #if HAS_BLE_KEYBOARD
 #include "ble_keyboard.h"
 #endif
+#include "wdg_link.h"   // WDG Link (Watch Dogs Go); stubs unless HAS_WDG_LINK
 #include "ota_update.h"
 #if HAS_SPELLCHECK
 #include "spell.h"
@@ -51325,6 +51326,16 @@ static bool processMeshPacket(const MeshPacket &rxPkt) {
                     return false;
                 }
 
+#if HAS_WDG_LINK
+                {
+                    const int hopStart = (pkt.hdr.flags >> 5) & 7;
+                    const int hopLimit = pkt.hdr.flags & 7;
+                    wdgLinkNoteText(chanIdx, pkt.hdr.from, isDirectToMe, textBuf,
+                                    pkt.rssi, pkt.snr,
+                                    hopStart >= hopLimit ? hopStart - hopLimit : -1);
+                }
+#endif
+
                 if (isDirectToMe) {
                     NodeEntry *sender = Nodes.find(pkt.hdr.from);
                     char senderShort[5] = {};
@@ -51702,6 +51713,60 @@ static void serviceWebChatSend() {
         refreshChatView(true);
     }
 }
+
+#if HAS_WDG_LINK
+// ── WDG Link hooks (Watch Dogs Go companion over BLE, see wdg_link.h) ───────
+// Same send paths as the web chat, so a message typed in the game shows up in
+// the chat view exactly as if it had been typed on the keyboard.
+static uint32_t wdgHookMyNodeId() {
+    if (s_myNodeId == 0) deriveNodeId();
+    return s_myNodeId;
+}
+static const char *wdgHookLongName()  { return s_cfg.nodeLong; }
+static const char *wdgHookShortName() { return s_cfg.nodeShort; }
+static bool wdgHookSendChannel(int ch, const char *text) {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    // The game has no notion of channels (WDGWatch sends to "public"), so an
+    // unspecified channel means the primary one, never whatever is on screen.
+    if (ch < 0 || ch >= MESH_CHANNELS) ch = 0;
+    const bool ok = Channels.sendText(s_myNodeId, text, s_cfg.okToMqtt, ch, 0, 0);
+    refreshChatView(true);
+    return ok;
+}
+static bool wdgHookSendDirect(uint32_t to, const char *text) {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    const bool ok = DMs.sendDm(s_myNodeId, to, text, 0, 0);
+    refreshDmModal(true);
+    return ok;
+}
+static bool wdgHookSendNodeInfo() {
+    if (!Radio.isReady() || wdgHookMyNodeId() == 0) return false;
+    return Channels.sendNodeInfo(s_myNodeId, s_cfg.nodeLong, s_cfg.nodeShort,
+                                 0xFFFFFFFF, /*wantResponse=*/false, s_cfg.okToMqtt);
+}
+static void wdgHookWakeScreen() {
+    if (s_screenAsleep) wakeScreen();
+    s_lastActivityMs = millis();
+}
+static void wdgHookReboot() {
+    flushPersistentState();
+    ESP.restart();
+}
+static void wdgLinkInstallAndStart() {
+    WdgLinkHooks h = {};
+    h.myNodeId        = wdgHookMyNodeId;
+    h.longName        = wdgHookLongName;
+    h.shortName       = wdgHookShortName;
+    h.sendChannelText = wdgHookSendChannel;
+    h.sendDirectText  = wdgHookSendDirect;
+    h.sendNodeInfo    = wdgHookSendNodeInfo;
+    h.reboot          = wdgHookReboot;
+    h.wakeScreen      = wdgHookWakeScreen;
+    wdgLinkSetHooks(h);
+    if (wdgLinkLoadEnabled()) (void)wdgLinkBegin();
+    else Serial.println("[wdg] disabled (serial: wdg on)");
+}
+#endif
 
 static bool pollMeshRx() {
     bool changed = false;
@@ -55067,13 +55132,33 @@ static void handleSerialCommandLine(char *line) {
     if (!line || !line[0]) return;
 
     if (strcmp(line, "help") == 0 || strcmp(line, "?") == 0) {
-        Serial.println("[cli] commands: help | nvs | batt | chatdump | keys | gps | env | env scan | env scan all | telemetry now | announce now | nodes stats | nodes seed [count] | chat seed [count]");
+        Serial.println("[cli] commands: help | wdg [on|off|forget] | nvs | batt | chatdump | keys | gps | env | env scan | env scan all | telemetry now | announce now | nodes stats | nodes seed [count] | chat seed [count]");
         return;
     }
 
     // On-demand because the boot-time copy is emitted before USB CDC finishes
     // enumerating — on these boards the first second of serial output never
     // reaches the host, and this is exactly the report you need after a reboot.
+#if HAS_WDG_LINK
+    if (strncmp(line, "wdg", 3) == 0 && (line[3] == '\0' || line[3] == ' ')) {
+        const char *arg = line[3] ? line + 4 : "";
+        if (!strcmp(arg, "on")) {
+            wdgLinkSaveEnabled(true);
+            Serial.println(wdgLinkBegin() ? "[wdg] on" : "[wdg] failed to start");
+        } else if (!strcmp(arg, "off")) {
+            wdgLinkSaveEnabled(false);
+            wdgLinkEnd();
+            Serial.println("[wdg] off");
+        } else if (!strcmp(arg, "forget")) {
+            wdgLinkForgetBonds();
+            Serial.println("[wdg] bonds deleted");
+        }
+        char st[128];
+        wdgLinkStatusText(st, sizeof(st));
+        Serial.println(st);
+        return;
+    }
+#endif
     if (strcmp(line, "nvs") == 0) {
         logNvsHealth();
         return;
@@ -55872,6 +55957,10 @@ void setup() {
     bleKeyboardBegin(s_cfg.bleKbdEnabled, s_cfg.bleKbdAddr, s_cfg.bleKbdAddrType,
                      s_cfg.bleKbdName);
 #endif
+#if HAS_WDG_LINK
+    // Watch Dogs Go companion link (BLE NUS, WDGWatch-compatible protocol).
+    wdgLinkInstallAndStart();
+#endif
 #if defined(DEVICE_CARDPUTER_LORA_HAT)
     // Cardputer (no PSRAM): auto-start web config only now that the node DB,
     // chat/DM buffers, radio, and UI are all allocated — this mirrors the
@@ -56645,6 +56734,17 @@ void loop() {
         // to push the change into LVGL, so the dialog polls.
         if (!s_cfgBleKbdAutoScanned) s_cfgBleKbdAutoScanned = bleKeyboardStartScan();
         refreshCfgBleKbdModal();
+    }
+#endif
+#if HAS_WDG_LINK
+    LOOP_PHASE("wdg", wdgLinkService(now));
+    {
+        // Same rule as the BLE keyboard: hand web config its low-latency radio
+        // back once the BT stack that forced modem sleep on has gone away.
+        static bool sWdgHeldModemSleep = false;
+        const bool holds = wdgLinkHoldsWifiModemSleep();
+        if (sWdgHeldModemSleep && !holds && webCfgRunning()) WiFi.setSleep(false);
+        sWdgHeldModemSleep = holds;
     }
 #endif
     LOOP_PHASE("keys", pumpKeyboardInput());

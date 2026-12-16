@@ -108,7 +108,10 @@ uint8_t     bleKeyboardPairedAddrType();
 #if HAS_BLE_KEYBOARD
 bool bleKeyboardHoldsWifiModemSleep();
 #else
-inline bool bleKeyboardHoldsWifiModemSleep() { return false; }
+// No keyboard stack here, but the WDG Link BLE server (wdg_link.h) may be up,
+// and it needs modem sleep kept on for exactly the same coexistence reason.
+#include "wdg_link.h"
+inline bool bleKeyboardHoldsWifiModemSleep() { return wdgLinkHoldsWifiModemSleep(); }
 #endif
 
 // True once, after the worker changed the remembered pairing. The caller
